@@ -1,0 +1,5 @@
+BasedOnStyle: LLVM    # 基于 LLVM 风格模板
+IndentWidth: 4        # 缩进4个空格
+ColumnLimit: 120      # 单行最大字符数
+UseTab: Never         # 绝不使用Tab
+BreakBeforeBraces: Attach # 大括号与语句同行

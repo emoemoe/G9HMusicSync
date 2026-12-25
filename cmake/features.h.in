@@ -1,0 +1,6 @@
+/*
+ * CMake生成的功能开关头。使用0/1宏，代码中应写#if ENABLE_...而非#ifdef。
+ */
+#pragma once
+#cmakedefine01 ENABLE_UI
+#cmakedefine01 ENABLE_SOCKET_IO

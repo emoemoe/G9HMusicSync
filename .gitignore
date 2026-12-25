@@ -1,0 +1,10 @@
+build*/
+.cache/
+build/
+build-*/
+results/
+results-from-board/
+music/*
+!music/.gitkeep
+__pycache__/
+*.pyc
