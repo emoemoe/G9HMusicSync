@@ -1,23 +1,16 @@
 # 当前验收结果
 
-当前工作区版本为MusicSync 0.8.0，交互业务通信使用data和control两条AF_UNIX/SOCK_STREAM连接。`--analyze`仍不打开Socket。
+当前源码版本为 MusicSync 0.9.0。交互模式固定连接对端 CID `2`：数据端口 `9999` 发送任务 `01/02`，控制端口 `10000` 接收任务 `03`。三类记录分别对应 CAN ID `0x700`、`0x703`、`0x701` 的 CAN FD 扩展帧，BRS 开启；`--analyze` 不连接 Socket。
 
-## 构建
+## 本地与交叉构建
 
-- Orin原生构建命令`cmake --build build -j2`通过；`./build/musicsync --version`输出`MusicSync 0.8.0 UI=1 SOCKET_IO=1`。
-- 芯驰Linaro GCC 7.3.1交叉构建`sh tools/build_g9h.sh`通过。`file`确认产物为AArch64静态ELF，`readelf -d`没有动态段；用`qemu-aarch64-static build-g9h/musicsync --version`确认可启动并打印0.8.0。
-- [Socket交接说明](SOCKET_QUICKSTART.md)中的C++对端示例使用Orin系统GCC编译通过。
+- Orin 原生构建：`cmake --build build -j2`通过。
+- 命令行检查：`python3 tests/vsock_cli.py build/musicsync`通过，确认帮助没有CID设置项、命令行不能改CID，版本报告对端CID `2`和端口`9999/10000`。
+- 芯驰 Linaro GCC 7.3.1 交叉构建：`sh tools/build_g9h.sh`通过；`file`确认AArch64静态ELF，`readelf -d`确认没有动态段；QEMU运行`--version`通过。
+- 交叉产物留档：`build-g9h/musicsync-g9h-0.9.0`，SHA-256为`3fb0bbae7adf0e37ba870eacbd6921f3e194c2abb1e308292cad852fe4eed685`。
 
-## 双Socket进程间测试
+## VSOCK和板端
 
-运行`python3 tests/two_socket_ipc.py build/musicsync`通过。测试生成独立的一秒WAV，不依赖曲库文件；它启动两个Unix Socket监听端点，等应用加载完成后在control连接上把开始命令`03 01 07 00 80 01`拆成两次发送。
+已知 G9H 和 Orin 内核创建 `AF_VSOCK` 时返回 `EAFNOSUPPORT`。因此当前没有 VSOCK 收发或对端集成测试结果。即使构建和版本命令通过，也不能说跨域通信、R核CAN或执行器动作通过。
 
-data连接收到电机记录`01 00 07 00 80 01 00 00 00 00 00 D0 07 DC 05`（15字节）及灯光记录`02 03 07 00 80 00 00 00 00 00 00 00 00`（13字节）。应用终端确认收到`0x701`开始命令；控制连接没有收到电机或灯光记录。日志显示独立的data TX/control RX方向和完整扩展CAN ID。
-
-## G9H部署和功能边界
-
-本轮通过 ADB 将 `build-g9h/musicsync` 写入 `/data/musicsync/musicsync` 并执行 `chmod 755`。板端 `--version` 输出 `MusicSync 0.8.0 UI=1 SOCKET_IO=1`。板端与本地构建文件 SHA-256 均为 `d9c18040562cefa13639ed400b59896a3fd23ddd00c60800f0111091a79a61c0`。本轮没有修改音乐、配置、分析结果或系统文件。
-
-本轮未在 G9H 启动对端 Socket 服务，也未启动交互模式；因此只验收了部署、可执行权限和版本启动，未验收板端 IPC。MusicSync 的业务约定是两条 AF_UNIX/SOCK_STREAM 连接：数据连接发送任务 `01/02`，控制连接接收任务 `03`。
-
-AF_UNIX本机测试只证明同一Linux内两个进程能按测试协议传输记录，不证明G9H板端IPC、A核到R核转发、R核物理CAN、CAN ACK或电机/灯光动作。G9H声音子系统仍未启用；可选电脑音频独立于业务Socket。
+本轮已推送程序到`/data/musicsync/musicsync`并设为`755`；板端哈希与范围见[板端变更清单](BOARD_CHANGES.md)。板端`--version`已报告0.9.0和CID `2`。由于G9H仍不支持`AF_VSOCK`，没有启动交互模式，链路未验收。MusicSync只传应用记录；它不做A核到R核转发，也不直接发送物理CAN。

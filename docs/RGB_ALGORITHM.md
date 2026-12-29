@@ -1,4 +1,4 @@
-# RGB占空比算法（MusicSync 0.8.0）
+# RGB占空比算法（MusicSync 0.9.0）
 
 公式依据：[用户补充规范](specs/rgb-duty.md)。实现`src/rgb.cpp`，不改动电机规划或上游节拍提取。
 

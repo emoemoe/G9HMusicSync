@@ -1,243 +1,145 @@
-# MusicSync Socket交接说明
+# MusicSync 双 VSOCK 协议
 
-MusicSync是客户端。同事的转发进程是服务端，先创建并监听两个本地Socket；MusicSync启动后连接它们。
+MusicSync 是客户端；对端先监听两个端口，MusicSync 启动后连接。两条连接的目标 CID 固定为 `2`，在 `include/musicsync/app.h` 的 `kVsockPeerCid` 定义。
 
-```text
-MusicSync                                      同事的转发进程
-connect /tmp/musicsync-data.sock  ──────────▶  accept：接收电机和灯光数据
-connect /tmp/musicsync-control.sock ◀──────────  accept：发送播放控制命令
-```
+## 两条连接
 
-数据连接只传任务`01`和`02`；控制连接只传任务`03`。两条连接都在G9H A核Linux内，只负责进程间通信。它们不会自动跨到R核，也不会自己发出物理CAN。R核转发和CAN FD扩展帧/BRS设置由同事的程序完成。
+| 端口 | 数据方向 | 内容 |
+|---:|---|---|
+| `9999` | MusicSync → 对端 | 电机任务 `01`、灯光任务 `02` |
+| `10000` | 对端 → MusicSync | 控制任务 `03` |
 
-如果MusicSync提示某个Socket路径不存在，表示对端还没有启动或还没有监听该路径。先启动对端，再启动应用。`./musicsync --analyze`只生成CSV/SVG，不连接这两个Socket。
+两边都用 `AF_VSOCK`、`SOCK_STREAM`。对端要在 CID `2` 上监听这两个端口。`--analyze` 是离线分析，不会连接 Socket；交互运行会连接两条 Socket。
 
-## 编译、ADB部署和运行
+## 记录格式
 
-在Orin工程目录使用芯驰Linaro GCC 7.3.1交叉编译。`QEMU_LD_PREFIX`只让AArch64 Orin运行x86_64版旧交叉编译器，不会配置板端：
-
-```sh
-cd /home/byd/G9HMusicSync
-export QEMU_LD_PREFIX="$PWD/.cache/x86-root"
-export G9H_TOOLCHAIN_ROOT="$PWD/.cache/toolchains/gcc-linaro-7.3.1-2018.05-x86_64-aarch64-linux-gnu"
-sh tools/build_g9h.sh
-file build-g9h/musicsync
-```
-
-输出应为AArch64 ELF。先在本地`music/`放入有权使用的歌曲文件，再把程序和曲库放到板端可写目录。代码仓库和交接包不含歌曲文件：
-
-```sh
-adb -s 0123459876 push build-g9h/musicsync /data/musicsync/musicsync
-adb -s 0123459876 push music /data/musicsync/
-adb -s 0123459876 shell chmod 755 /data/musicsync/musicsync
-adb -s 0123459876 shell /data/musicsync/musicsync --version
-```
-
-对端服务端也在G9H A核运行。先启动对端，再另开终端启动客户端：
-
-```sh
-adb -s 0123459876 shell /data/musicsync-peer
-adb -s 0123459876 shell 'cd /data/musicsync && ./musicsync'
-```
-
-ADB只负责传文件和启动程序。两个进程连接后，业务Socket流量仍留在G9H A核Linux内。
-
-## 记录字节格式
-
-每条记录按以下顺序发送：
+每条记录都由三部分组成：
 
 ```text
-任务号 1字节 | CAN ID 4字节小端 | CAN data 固定字节数
+任务号 1字节 | CAN ID 4字节，小端 | CAN数据，固定长度
 ```
 
-没有长度字段、序号、时间戳或额外CAN标志字段。接收方先读任务号，再按下表读完固定长度。`SOCK_STREAM`可能拆分或合并读写，不能假定一次`recv()`正好是一条记录。
+没有长度字段、确认包或额外消息头。`SOCK_STREAM` 不保留记录边界：一次 `recv()` 可能只拿到半条记录，也可能拿到多条。接收方先看任务号，再按下表读够固定总长度。
 
-| 连接和方向 | 任务号 | CAN ID字节 | CAN data长度 | 整条记录长度 |
-|---|---:|---|---:|---:|
-| data：MusicSync发送、对端接收 | `01` 电机 | `00 07 00 80`，扩展ID `0x80000700` | 10字节 | 15字节 |
-| data：MusicSync发送、对端接收 | `02` 灯光 | `03 07 00 80`，扩展ID `0x80000703` | 8字节 | 13字节 |
-| control：对端发送、MusicSync接收 | `03` 命令 | `01 07 00 80`，扩展ID `0x80000701` | 1字节 | 6字节 |
+| 任务 | 记录总长 | CAN ID字节 | CAN数据长度 | 用途 |
+|---:|---:|---|---:|---|
+| `01` | 15字节 | `00 07 00 80` | 10字节 | 电机，CAN ID `0x700` |
+| `02` | 13字节 | `03 07 00 80` | 8字节 | 灯光，CAN ID `0x703` |
+| `03` | 6字节 | `01 07 00 80` | 1字节 | 控制，CAN ID `0x701` |
 
-这不是Linux `canfd_frame`原始结构。对端取出4字节CAN ID和后面的CAN data，再由R核接口构造物理CAN帧。物理帧按扩展帧、CAN FD、BRS发送。Socket记录里没有BRS字节；BRS由R核发送代码设置。电机data为10字节；若R核CAN FD接口要求合法DLC，转发端补两个`00`使其成为12字节。
+三类记录对应的都是 **CAN FD 扩展帧，BRS 开启**：`0x700` 电机、`0x703` 灯光、`0x701` 控制。CAN ID 四字节里包含扩展帧标记 `0x80000000`，实际 CAN ID 是 `0x700`、`0x703`、`0x701`。BRS 是固定协议约定，不单独占 Socket 字节；这套记录也不是 Linux `canfd_frame` 结构体。对端按记录内容和方向组装或识别 CAN FD 帧。Socket 收到数据只表示应用间传输成功，不表示 CAN 已经发出或设备已动作。
 
-### 任务`01`：电机
+### 任务 `01`：电机，15字节
 
-| 记录偏移 | 内容 |
-|---:|---|
-| 0 | 任务号，固定`01` |
-| 1–4 | CAN ID，固定`00 07 00 80` |
-| 5 | 模式和状态：bit4是位置模式（0速度、1位置）；低4位状态（0停止、1启动/运行、2暂停、3恢复、4切歌过渡） |
-| 6 | 方向：bit0水平、bit4垂直；0负向或零速，1正向 |
-| 7–8 | 水平速度，int16小端，单位RPM |
-| 9–10 | 垂直速度，int16小端，单位RPM |
-| 11–12 | 水平位置，uint16小端，单位霍尔counts |
-| 13–14 | 垂直位置，uint16小端，单位霍尔counts |
+记录偏移从 0 开始。多字节数值都是小端。
 
-### 任务`02`：灯光
+| 偏移 | 长度 | 内容 |
+|---:|---:|---|
+| 0 | 1 | 任务号，固定 `01` |
+| 1 | 4 | CAN ID，固定 `00 07 00 80` |
+| 5 | 1 | 低4位状态：`0`停止、`1`运行、`2`暂停、`3`恢复、`4`切歌过渡；bit4 为位置模式，0 表示速度模式、1 表示位置模式 |
+| 6 | 1 | 方向：bit0 水平、bit4 垂直；0 负向或零速，1 正向 |
+| 7 | 2 | 水平速度，int16，单位 RPM |
+| 9 | 2 | 垂直速度，int16，单位 RPM |
+| 11 | 2 | 水平位置，uint16，单位霍尔 counts |
+| 13 | 2 | 垂直位置，uint16，单位霍尔 counts |
 
-| 记录偏移 | 内容 |
-|---:|---|
-| 0 | 任务号，固定`02` |
-| 1–4 | CAN ID，固定`03 07 00 80` |
-| 5 | 灯光状态：0启动/恢复，1运行数据，2停止/暂停/切歌 |
-| 6 | 红色占空比，范围0–100 |
-| 7 | 绿色占空比，范围0–100 |
-| 8 | 蓝色占空比，范围0–100 |
-| 9 | 节拍标志，0或1 |
-| 10–12 | 保留，固定为0 |
+### 任务 `02`：灯光，13字节
 
-### 任务`03`：控制
+| 偏移 | 长度 | 内容 |
+|---:|---:|---|
+| 0 | 1 | 任务号，固定 `02` |
+| 1 | 4 | CAN ID，固定 `03 07 00 80` |
+| 5 | 1 | 状态：`0`启动或恢复、`1`运行数据、`2`停止或暂停或切歌 |
+| 6 | 1 | 红色占空比，0–100 |
+| 7 | 1 | 绿色占空比，0–100 |
+| 8 | 1 | 蓝色占空比，0–100 |
+| 9 | 1 | 节拍标志，0或1 |
+| 10 | 3 | 保留，固定为 `00 00 00` |
 
-| 记录偏移 | 内容 |
-|---:|---|
-| 0 | 任务号，固定`03` |
-| 1–4 | CAN ID，固定`01 07 00 80` |
-| 5 | 一字节命令码 |
+### 任务 `03`：控制，6字节
 
-| 命令码 | 应用动作 |
+| 偏移 | 长度 | 内容 |
+|---:|---:|---|
+| 0 | 1 | 任务号，固定 `03` |
+| 1 | 4 | CAN ID，固定 `01 07 00 80` |
+| 5 | 1 | 命令码 |
+
+| 命令码 | 动作 |
 |---:|---|
 | `00` | 停止 |
-| `01` | 开始；暂停时恢复 |
+| `01` | 开始；如果当前暂停则恢复 |
 | `02` | 上一首并开始 |
 | `03` | 下一首并开始 |
 | `04` | 暂停 |
 | `05` | 恢复 |
-| `06` | 强度增加0.1 |
-| `07` | 强度减少0.1 |
-| `08` | 切换到下一种颜色 |
-| `09` | 切换到上一种颜色 |
+| `06` / `07` | 强度增加 / 减少 0.1 |
+| `08` / `09` | 切换下一种 / 上一种颜色 |
 
-例如，`03 01 07 00 80 01`表示控制任务、扩展ID `0x80000701`、命令`01`开始。
+例如，任务 `03` 的“开始”完整记录是：
 
-## 对端服务端示例
-
-下面的最小示例在两个路径上监听：data连接打印收到的CAN ID和每个data字节；终端输入`0`到`9`后，control连接向MusicSync发送对应命令。保存为`peer.cpp`。它只演示G9H A核本地通信，不包含跨核或CAN发送代码。
-
-```cpp
-#include <cerrno>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <iostream>
-#include <thread>
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <unistd.h>
-
-static constexpr const char* kDataPath = "/tmp/musicsync-data.sock";
-static constexpr const char* kControlPath = "/tmp/musicsync-control.sock";
-
-static void die(const char* message) {
-    perror(message);
-    std::exit(1);
-}
-
-static int listen_local(const char* path) {
-    const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) die("socket");
-    sockaddr_un address{};
-    address.sun_family = AF_UNIX;
-    std::strncpy(address.sun_path, path, sizeof(address.sun_path) - 1);
-    unlink(path);
-    if (bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) < 0) die("bind");
-    if (listen(fd, 1) < 0) die("listen");
-    return fd;
-}
-
-static bool read_full(int fd, uint8_t* bytes, size_t size) {
-    size_t used = 0;
-    while (used < size) {
-        const ssize_t count = recv(fd, bytes + used, size - used, 0);
-        if (count == 0) return false;
-        if (count < 0 && errno == EINTR) continue;
-        if (count < 0) die("recv");
-        used += static_cast<size_t>(count);
-    }
-    return true;
-}
-
-static void write_full(int fd, const uint8_t* bytes, size_t size) {
-    size_t sent = 0;
-    while (sent < size) {
-        const ssize_t count = send(fd, bytes + sent, size - sent, MSG_NOSIGNAL);
-        if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) die("send");
-        sent += static_cast<size_t>(count);
-    }
-}
-
-static void receive_data(int fd) {
-    for (;;) {
-        uint8_t task = 0;
-        if (!read_full(fd, &task, 1)) return;
-        const size_t data_size = task == 0x01 ? 10 : task == 0x02 ? 8 : 0;
-        if (data_size == 0) {
-            std::fprintf(stderr, "data连接收到未知任务%02X\n", task);
-            return;
-        }
-        uint8_t body[14]{}; // CAN ID 4字节 + 最长CAN data 10字节。
-        if (!read_full(fd, body, 4 + data_size)) return;
-        const uint32_t id = uint32_t(body[0]) | (uint32_t(body[1]) << 8) |
-                            (uint32_t(body[2]) << 16) | (uint32_t(body[3]) << 24);
-        std::printf("任务%02X CAN_ID=0x%08X data=", task, id);
-        for (size_t i = 0; i < data_size; ++i) std::printf(" %02X", body[4 + i]);
-        std::printf("\n");
-    }
-}
-
-static void send_command(int fd, uint8_t code) {
-    const uint8_t record[6] = {0x03, 0x01, 0x07, 0x00, 0x80, code};
-    write_full(fd, record, sizeof(record));
-}
-
-int main() {
-    const int data_server = listen_local(kDataPath);
-    const int control_server = listen_local(kControlPath);
-    std::printf("已监听data和control两个Socket，等待MusicSync连接\n");
-    const int data_fd = accept(data_server, nullptr, nullptr);
-    if (data_fd < 0) die("accept data");
-    const int control_fd = accept(control_server, nullptr, nullptr);
-    if (control_fd < 0) die("accept control");
-
-    std::thread reader(receive_data, data_fd);
-    std::cout << "输入0到9向MusicSync发送控制命令。退出前先在MusicSync终端输入quit。\n";
-    unsigned code = 0;
-    while (std::cin >> code) {
-        if (code > 9) {
-            std::cout << "命令范围是0到9\n";
-            continue;
-        }
-        send_command(control_fd, static_cast<uint8_t>(code));
-    }
-
-    reader.join();
-    close(control_fd);
-    close(data_fd);
-    close(data_server);
-    close(control_server);
-    unlink(kDataPath);
-    unlink(kControlPath);
-    return 0;
-}
+```text
+03 01 07 00 80 01
 ```
 
-在Orin工程目录编译对端参考程序：
+## 对端程序需要实现什么
+
+对端服务在 CID `2` 提供两个监听端口：`9999` 和 `10000`。应用启动前两个端口都要已经监听，MusicSync 会以客户端身份分别连接它们。
+
+MusicSync 启动时各连接一次；任一端口未监听或连接断开，应用会报错退出，不会自动重连。排查或重启对端服务后，再重新启动 MusicSync。
+
+- `9999`：对端从连接中读取 MusicSync 发来的记录。任务 `01` 和 `02` 分别对应 CAN ID `0x700`、`0x703` 的 CAN FD 扩展帧，BRS 开启；对端通过跨核接口交给 R 核发送。电机记录里的 CAN data 是 10 字节；CAN FD 线上若接口要求合法 DLC，补两个 `00` 到 12 字节。
+- `10000`：对端把 `0x701` 控制帧的命令交给 MusicSync。任务 `03` 对应的也是 CAN FD 扩展帧、BRS 开启；对端从 CAN 接收路径取出 1 字节命令码，按 6 字节记录发给应用。MusicSync消费该命令，不会把它再次转发到物理 CAN。
+
+两条连接都使用 `SOCK_STREAM`，不能把一次 `recv()` 当成一条记录。数据端口收到任务 `01` 后总共读满 15 字节，收到 `02` 后总共读满 13 字节；控制端口每个命令总共 6 字节。对端可以一次发送一条记录，也可以连续发送多条，只要按固定长度拆分即可。
+
+MusicSync 不会为对端回 ACK。它终端上的 `[SOCKET data TX]` 表示记录已写入本机 VSOCK 连接；不表示对端完成解析、R 核已收到或物理 CAN 已发出。对端要单独记录解析结果和 CAN 发送结果，方便两边对照。
+
+## 编译、推送和启动
+
+以下命令在 Orin 工程根目录运行。芯驰 Linaro GCC 7.3.1、CMake 和 QEMU 用户态工具环境需要事先准备好；交叉编译文件由仓库里的 `tools/build_g9h.sh` 生成。
 
 ```sh
-"$G9H_TOOLCHAIN_ROOT/bin/aarch64-linux-gnu-g++" -std=c++14 -O2 -static -pthread peer.cpp -o musicsync-peer
-adb -s 0123459876 push musicsync-peer /data/musicsync-peer
-adb -s 0123459876 shell chmod 755 /data/musicsync-peer
+export QEMU_LD_PREFIX="$PWD/.cache/x86-root"
+export G9H_TOOLCHAIN_ROOT="$PWD/.cache/toolchains/gcc-linaro-7.3.1-2018.05-x86_64_aarch64-linux-gnu"
+sh tools/build_g9h.sh
+file build-g9h/musicsync
+QEMU_LD_PREFIX="$PWD/.cache/x86-root" qemu-aarch64-static build-g9h/musicsync --version
 ```
 
-在G9H上先启动`/data/musicsync-peer`，再启动`/data/musicsync/musicsync`。服务端必须先监听，因为MusicSync是客户端。真实转发程序收到任务`01/02`后才能交给R核；AF_UNIX本身不会跨核。
-
-## 本机联调
-
-Orin本机构建后运行以下测试。它启动MusicSync和两个Unix Socket服务端，向control连接分段发送一条开始命令，并检查data连接收到的电机、灯光CAN记录：
+确认 ADB 已识别 G9H 后，只推送程序并赋予执行权限：
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j2
-python3 tests/two_socket_ipc.py build/musicsync
+adb devices
+adb -s 0123459876 push build-g9h/musicsync /data/musicsync/musicsync
+adb -s 0123459876 shell chmod 755 /data/musicsync/musicsync
+adb -s 0123459876 shell '/data/musicsync/musicsync --version'
 ```
+
+MusicSync 启动时会从 `/data/musicsync/music/` 选第一首歌；板端这个目录至少要有一个 WAV、MP3 或 FLAC 文件。歌曲不包含在交接包里，需要时单独推送有权使用的音频文件：
+
+```sh
+adb -s 0123459876 push /path/to/song.mp3 /data/musicsync/music/
+```
+
+运行前，先启动 CID `2` 上的对端监听程序，再在 G9H 上启动 MusicSync：
+
+```sh
+adb -s 0123459876 shell
+cd /data/musicsync
+./musicsync
+```
+
+终端输入 `play` 开始；`pause`、`resume`、`stop`、`prev`、`next`、`intensity 0..3` 和 `color spectrum|warm|cool|aurora` 可控制播放。对端也可以在端口 `10000` 发任务 `03` 控制。离线分析用 `./musicsync --analyze`，它不连接 VSOCK。
+
+## 联调顺序和当前限制
+
+1. 对端先确认两个端口都在 CID `2` 监听；MusicSync 启动后应成功连接两条 VSOCK。
+2. 在 MusicSync 输入 `play`，检查对端在 `9999` 收到任务 `01`、`02` 记录，长度分别为 15、13 字节。
+3. 对端发 `03 01 07 00 80 01` 到 `10000`，MusicSync 应开始播放；再用命令码 `04` 检查暂停、`05` 检查恢复。
+4. 对端确认三类记录都按 CAN FD 扩展帧、BRS 开启处理：`01/02` 交给 R 核发送，`03` 从 CAN 接收路径送到 MusicSync 控制状态机，不再由 MusicSync发回 CAN。
+5. 对照 MusicSync 的 `[SOCKET data TX]` 和对端的 CAN 发送日志。最终还要用 R 核 CAN 发送结果或执行器行为验收，不能只凭 A 核日志判断 CAN 成功。
+
+当前检查过的 G9H 和 Orin 内核创建 `AF_VSOCK` 都返回 `EAFNOSUPPORT`。所以交叉编译和程序启动成功，不代表当前镜像能够连接对端；要完成上述联调，运行镜像必须提供 VSOCK 支持及对应域间传输。
+
+`ENABLE_SOCKET_IO` 默认打开。电脑音频是额外功能，只有 `--audio` 才启用，与这两条业务 VSOCK 无关。

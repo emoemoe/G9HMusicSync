@@ -1,6 +1,6 @@
 /*
- * 两条本地套接字各管一件事：数据连接发送电机、灯光记录，控制连接接收命令。
- * 应用是客户端；同事的进程分别创建AF_UNIX服务端并监听两个固定路径。
+ * 两条VSOCK连接各管一件事：数据端口发送电机、灯光记录，控制端口接收命令。
+ * 应用是客户端；对端服务分别监听端口9999和10000。
  */
 #include "musicsync/app.h"
 #include "musicsync/features.h"
@@ -16,7 +16,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <sys/socket.h>
-#include <sys/un.h>
+#include <linux/vm_sockets.h>
 #include <unistd.h>
 
 namespace ms {
@@ -62,18 +62,29 @@ struct Outputs::Impl {
 
 namespace {
 #if ENABLE_SOCKET_IO
-// 连接同事进程创建并监听的指定Socket路径。
-int connect_local(const char* path) {
-    int socket_fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
-    if (socket_fd < 0) throw std::runtime_error(std::string("socket: ") + std::strerror(errno));
+constexpr uint32_t kDataPort = 9999;
+constexpr uint32_t kControlPort = 10000;
 
-    sockaddr_un address{};
-    address.sun_family = AF_UNIX;
-    std::memcpy(address.sun_path, path, std::strlen(path) + 1);
+// 连接固定对端CID上的一个VSOCK端口；CID统一在app.h中设置。
+int connect_vsock(uint32_t port) {
+    int socket_fd = ::socket(AF_VSOCK, SOCK_STREAM, 0);
+    if (socket_fd < 0) {
+        std::ostringstream message;
+        message << "创建VSOCK失败 cid=" << kVsockPeerCid << " port=" << port
+                << ": " << std::strerror(errno);
+        throw std::runtime_error(message.str());
+    }
+
+    sockaddr_vm address{};
+    address.svm_family = AF_VSOCK;
+    address.svm_cid = kVsockPeerCid;
+    address.svm_port = port;
     if (::connect(socket_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) < 0) {
         const std::string reason = std::strerror(errno);
         ::close(socket_fd);
-        throw std::runtime_error(std::string("连接本地socket失败 ") + path + ": " + reason);
+        std::ostringstream message;
+        message << "连接VSOCK失败 cid=" << kVsockPeerCid << " port=" << port << ": " << reason;
+        throw std::runtime_error(message.str());
     }
     return socket_fd;
 }
@@ -102,8 +113,8 @@ Outputs::Outputs() : impl_(new Impl) {
     static std::atomic<uint32_t> next_session{1};
     impl_->session = next_session.fetch_add(1);
 #if ENABLE_SOCKET_IO
-    impl_->data_fd = connect_local("/tmp/musicsync-data.sock");
-    impl_->control_fd = connect_local("/tmp/musicsync-control.sock");
+    impl_->data_fd = connect_vsock(kDataPort);
+    impl_->control_fd = connect_vsock(kControlPort);
     set_nonblocking(impl_->control_fd);
 #else
     throw std::runtime_error("Socket通信在编译时已关闭");

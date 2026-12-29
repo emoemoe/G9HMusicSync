@@ -1,10 +1,10 @@
 # 可选电脑音频播放
 
-默认`./musicsync`不输出声音。只有显式运行`./musicsync --audio`，应用才额外启用TCP 19090，把PCM交给Orin或Ubuntu电脑播放。`--analyze`不连接业务Socket，也不启用电脑音频。交互运行时，data和control两个AF_UNIX对端仍须先启动。
+默认`./musicsync`不输出声音。只有显式运行`./musicsync --audio`，应用才额外启用TCP 19090，把PCM交给Orin或Ubuntu电脑播放。`--analyze`不连接业务VSOCK，也不启用电脑音频。交互运行时，数据端口9999和控制端口10000的VSOCK对端仍须先启动。
 
 ## USB ADB连接
 
-同事的转发进程先监听`/tmp/musicsync-data.sock`和`/tmp/musicsync-control.sock`。板端启动：
+同事的VSOCK服务端先监听数据端口`9999`和控制端口`10000`。板端启动：
 
 ```sh
 cd /data/musicsync
@@ -40,7 +40,7 @@ adb -s 0123459876 forward --remove tcp:19090
 
 ## 音频数据和限制
 
-切歌时G9H发送整曲44.1kHz、单声道、16位小端PCM，每秒88,200字节；电脑缓存完成后才允许开始。最长600秒，对应PCM约52.92MB。电脑播放器使用40毫秒设备周期和4周期缓冲。TCP音频是独立连接，不承载CAN或控制Socket记录。业务字节见[Socket交接说明](SOCKET_QUICKSTART.md)。
+切歌时G9H发送整曲44.1kHz、单声道、16位小端PCM，每秒88,200字节；电脑缓存完成后才允许开始。最长600秒，对应PCM约52.92MB。电脑播放器使用40毫秒设备周期和4周期缓冲。TCP音频是独立连接，不承载VSOCK的CAN记录或控制命令。业务字节见[Socket交接说明](SOCKET_QUICKSTART.md)。
 
 音频请求以uint32小端操作码和uint32小端载荷长度开头；只有载入操作带PCM载荷。每条请求后电脑返回uint64小端采样位置。操作码为1载入、2开始、3暂停、4恢复、5停止、6查询位置。
 

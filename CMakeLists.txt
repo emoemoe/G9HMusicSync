@@ -1,11 +1,11 @@
 # 构建入口：第三方静态库→核心库→MusicSync应用；终端和Socket开关独立。
 cmake_minimum_required(VERSION 3.16)
-project(MusicSync VERSION 0.8.0 LANGUAGES C CXX)
+project(MusicSync VERSION 0.9.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 option(ENABLE_UI "启用终端命令交互" ON)
-option(ENABLE_SOCKET_IO "启用数据和控制两条本地Socket" ON)
+option(ENABLE_SOCKET_IO "启用数据和控制两条VSOCK连接" ON)
 option(MUSICSYNC_FULL_STATIC "将系统运行库也静态链接" OFF)
 option(MUSICSYNC_STATIC_CXX "静态链接GCC C++运行库" ON)
 find_package(Threads REQUIRED)

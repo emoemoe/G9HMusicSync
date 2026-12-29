@@ -10,6 +10,7 @@
 #include <vector>
 
 namespace ms {
+constexpr uint32_t kVsockPeerCid = 2; // 对端固定CID；如域映射变化，只改这里。
 constexpr unsigned sample_rate = 44100;
 constexpr unsigned hop = 441;
 struct Frame {
@@ -59,7 +60,7 @@ Packet light_packet(const Frame& f, const std::string& color, uint8_t kind);
 std::vector<uint8_t> wire_encode(const Packet& p);
 class Outputs {
 public:
-    // 构造时连接数据Socket和控制Socket；析构时关闭；begin_session不重连。
+    // 构造时连接两个VSOCK端口；析构时关闭；begin_session不重连。
     Outputs();
     ~Outputs();
     Outputs(const Outputs&) = delete;

@@ -1,5 +1,5 @@
 /*
- * 只有两个运行入口：--analyze只生成曲线；无参数进入交互并连接数据和控制socket。
+ * 只有两个运行入口：--analyze只生成曲线；交互模式连接两个VSOCK端口。
  * 播放一词表示按歌曲时间发送电机/灯光曲线，不代表输出耳机音频。
  */
 #include "musicsync/app.h"
@@ -26,29 +26,30 @@ volatile std::sig_atomic_t interrupted = 0;
 void on_signal(int) { interrupted = 1; }
 
 void help() {
-    std::cout << R"(MusicSync 0.8.0 - G9H Linux
-用法：
-  ./musicsync --analyze    分析music/内全部歌曲，只生成CSV/SVG，不连接Socket
-  ./musicsync              无参数进入交互模式，加载默认曲目并持续接收控制命令
-  ./musicsync --audio  交互模式额外启用电脑音频播放
-  ./musicsync --help       显示帮助
-  ./musicsync --version    显示版本和编译开关
-
-终端命令：play、pause、resume、stop、prev、next、intensity 0..3、
-          color spectrum|warm|cool|aurora、status、help、quit
-
-曲库：当前目录下music/中的WAV、MP3、FLAC，按文件名排序。
-结果：--analyze写入results/<歌曲名>/；可用adb pull拉回Orin。
-交互模式连接/tmp/musicsync-data.sock发送电机、灯光记录，并连接/tmp/musicsync-control.sock接收控制命令。
-默认只生成控制数据；--audio才通过TCP交给电脑播放，G9H不打开声卡。
-0x701：0停止，1开始/暂停时恢复，2上一首，3下一首，4暂停，5恢复，
-       6/7强度增加/减少0.1，8/9切换下一种/上一种颜色。
-)";
+    std::cout << "MusicSync 0.9.0 - G9H Linux\n"
+              << "用法：\n"
+              << "  ./musicsync --analyze  分析music/内全部歌曲，只生成CSV/SVG，不连接Socket\n"
+              << "  ./musicsync            交互模式，连接两个VSOCK端口\n"
+              << "  ./musicsync --audio    交互模式并额外启用电脑音频\n"
+              << "  ./musicsync --help     显示帮助\n"
+              << "  ./musicsync --version  显示版本和编译开关\n\n"
+              << "终端命令：play、pause、resume、stop、prev、next、intensity 0..3、\n"
+              << "          color spectrum|warm|cool|aurora、status、help、quit\n\n"
+              << "曲库：当前目录下music/中的WAV、MP3、FLAC，按文件名排序。\n"
+              << "结果：--analyze写入results/<歌曲名>/；可用adb pull拉回Orin。\n"
+              << "固定对端CID=" << ms::kVsockPeerCid
+              << "；数据端口=9999，只发电机和灯光记录；控制端口=10000，只收命令。\n"
+              << "交互运行前，对端需先监听这两个端口；板端内核需支持AF_VSOCK。\n"
+              << "默认不播放声音；--audio才通过TCP交给电脑播放，G9H不打开声卡。\n"
+              << "0x701：0停止，1开始/暂停时恢复，2上一首，3下一首，4暂停，5恢复，\n"
+              << "       6/7强度增加/减少0.1，8/9切换下一种/上一种颜色。\n";
 }
 
 void version() {
-    std::cout << "MusicSync 0.8.0 UI=" << ENABLE_UI
-              << " SOCKET_IO=" << ENABLE_SOCKET_IO << '\n';
+    std::cout << "MusicSync 0.9.0 UI=" << ENABLE_UI
+              << " SOCKET_IO=" << ENABLE_SOCKET_IO
+              << " TRANSPORT=VSOCK PEER_CID=" << ms::kVsockPeerCid
+              << " DATA_PORT=9999 CONTROL_PORT=10000\n";
 }
 
 // 曲库只接收普通文件，并按小写扩展名过滤支持的音频格式。
